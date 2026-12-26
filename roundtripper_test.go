@@ -959,6 +959,47 @@ func Test_transport_RevalidationUpdatesCache(t *testing.T) {
 	}
 }
 
+func Test_transport_CacheControl_MultipleRequestHeaders(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("only-if-cached request reached the origin")
+	}))
+	defer server.Close()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, nil)
+	testutil.RequireNoError(t, err)
+	req.Header.Add("Cache-Control", "max-age=60")
+	req.Header.Add("Cache-Control", "only-if-cached")
+	resp, err := NewTransport("memcache://").RoundTrip(req)
+	testutil.RequireNoError(t, err)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusGatewayTimeout {
+		t.Errorf("status = %d, want %d", resp.StatusCode, http.StatusGatewayTimeout)
+	}
+}
+
+func Test_transport_CacheControl_MultipleResponseHeaders(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Add("Cache-Control", "public")
+		w.Header().Add("Cache-Control", "max-age=3600")
+		_, _ = fmt.Fprintf(w, "version %d", calls.Add(1))
+	}))
+	defer server.Close()
+
+	rt := NewTransport("memcache://")
+	for _, want := range []internal.CacheStatus{internal.CacheStatusMiss, internal.CacheStatusHit} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, nil)
+		testutil.RequireNoError(t, err)
+		resp, err := rt.RoundTrip(req)
+		testutil.RequireNoError(t, err)
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		testutil.RequireNoError(t, err)
+		assertCacheStatus(t, resp, want)
+		testutil.AssertEqual(t, "version 1", string(body))
+	}
+}
+
 // Test_transport_Vary_MultipleHeaders verifies that the transport correctly
 // handles multiple Vary headers that are sent as separate header lines
 // (instead of a single comma-separated line). This is a common scenario in

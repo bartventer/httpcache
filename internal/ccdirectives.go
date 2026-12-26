@@ -98,10 +98,14 @@ func directives(s string) iter.Seq2[string, string] {
 	}
 }
 
-// parseDirectives parses a string of cache directives and returns a map
-// where the keys are the directive names and the values are the arguments.
-func parseDirectives(s string) map[string]string {
-	return maps.Collect(directives(s))
+// parseDirectives combines all Cache-Control field lines in order before
+// parsing the directive list (RFC 9110, §5.2).
+func parseDirectives(header http.Header) map[string]string {
+	value := strings.Join(header.Values("Cache-Control"), ",")
+	if value == "" {
+		return nil
+	}
+	return maps.Collect(directives(value))
 }
 
 func getDurationDirective(d map[string]string, token string) (dur time.Duration, valid bool) {
@@ -120,11 +124,7 @@ func getDurationDirective(d map[string]string, token string) (dur time.Duration,
 type CCRequestDirectives map[string]string
 
 func ParseCCRequestDirectives(header http.Header) CCRequestDirectives {
-	value := header.Get("Cache-Control")
-	if value == "" {
-		return nil
-	}
-	return parseDirectives(value)
+	return parseDirectives(header)
 }
 
 // MaxAge parses the "max-age" request directive as defined in RFC 9111, §5.2.1.1.
@@ -179,11 +179,7 @@ func (d CCRequestDirectives) StaleIfError() (dur time.Duration, valid bool) {
 type CCResponseDirectives map[string]string
 
 func ParseCCResponseDirectives(header http.Header) CCResponseDirectives {
-	value := header.Get("Cache-Control")
-	if value == "" {
-		return nil
-	}
-	return parseDirectives(value)
+	return parseDirectives(header)
 }
 
 // MaxAge parses the "max-age" response directive as defined in RFC 9111, §5.2.2.1.
