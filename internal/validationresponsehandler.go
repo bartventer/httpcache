@@ -20,6 +20,9 @@ import (
 )
 
 type ValidationResponseHandler interface {
+	// HandleValidationResponse returns either resp or the stored response.
+	// If the stored response is returned, resp.Body has been closed; otherwise
+	// the caller is responsible for closing it.
 	HandleValidationResponse(
 		ctx RevalidationContext,
 		req *http.Request,
@@ -78,6 +81,7 @@ func (r *validationResponseHandler) HandleValidationResponse(
 	if req.Method == http.MethodGet && resp.StatusCode == http.StatusNotModified {
 		// RFC 9111 §4.3.3 Handling Validation Responses (304 Not Modified)
 		// RFC 9111 §4.3.4 Freshening Stored Responses upon Validation
+		_ = resp.Body.Close() // Discarded in favor of the stored response
 		mergeResponseHeaders(ctx.Stored.Data, resp.Header)
 		_ = r.rs.StoreResponse(
 			req,
@@ -103,6 +107,7 @@ func (r *validationResponseHandler) HandleValidationResponse(
 		if r.siep.CanStaleOnError(ctx.Freshness, ccResp) {
 			// RFC 9111 §4.2.4 Serving Stale Responses
 			// RFC 9111 §4.3.3 Handling Validation Responses (5xx errors)
+			_ = resp.Body.Close() // Discarded in favor of the stored response
 			SetAgeHeader(ctx.Stored.Data, r.clock, ctx.Freshness.Age)
 			CacheStatusStale.ApplyTo(ctx.Stored.Data.Header)
 			r.l.LogCacheStaleIfError(req, ctx.URLKey, ctx.ToMisc(ccResp))

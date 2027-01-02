@@ -15,6 +15,7 @@
 package internal
 
 import (
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -24,9 +25,21 @@ import (
 	"github.com/bartventer/httpcache/internal/testutil"
 )
 
+// closeTracker is a response body that records whether it has been closed.
+type closeTracker struct {
+	io.Reader
+	closed bool
+}
+
+func (c *closeTracker) Close() error {
+	c.closed = true
+	return nil
+}
+
 func Test_validationResponseHandler_HandleValidationResponse(t *testing.T) {
 	noopLogger := NewLogger(slog.DiscardHandler)
 	base := time.Unix(0, 0).UTC()
+	storedBody := &closeTracker{Reader: http.NoBody}
 	storedResp := &http.Response{
 		StatusCode: http.StatusOK,
 		Header: http.Header{
@@ -34,7 +47,7 @@ func Test_validationResponseHandler_HandleValidationResponse(t *testing.T) {
 			"Last-Modified":  {"yesterday"},
 			"Content-Length": {"123"},
 		},
-		Body: http.NoBody,
+		Body: storedBody,
 	}
 	storedEntry := &Response{Data: storedResp, RequestedAt: base, ReceivedAt: base}
 	ctx := RevalidationContext{
@@ -186,8 +199,13 @@ func Test_validationResponseHandler_HandleValidationResponse(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			a := tt.setup(t, tt.handler)
+			body := &closeTracker{Reader: http.NoBody}
+			a.resp.Body = body
 			got, err := tt.handler.HandleValidationResponse(ctx, a.req, a.resp)
 			tt.assert(t, got, err)
+			// The upstream body must be closed if and only if it is discarded.
+			testutil.AssertTrue(t, body.closed == (got != a.resp))
+			testutil.AssertTrue(t, !storedBody.closed)
 		})
 	}
 }
