@@ -769,6 +769,82 @@ func Test_transport_SWR_Timeout(t *testing.T) {
 	}
 }
 
+// closeNotifier is a response body that signals when it is closed.
+type closeNotifier struct {
+	io.Reader
+	closed chan struct{}
+}
+
+func newCloseNotifier() *closeNotifier {
+	return &closeNotifier{Reader: http.NoBody, closed: make(chan struct{}, 1)}
+}
+
+func (c *closeNotifier) Close() error {
+	select {
+	case c.closed <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+func Test_transport_backgroundRevalidate_ClosesBody(t *testing.T) {
+	storedBody := newCloseNotifier()
+	stored := &internal.Response{
+		Data: &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: storedBody},
+	}
+	for _, tc := range []struct {
+		name         string
+		waitForDone  bool // Respond only once the revalidation has timed out
+		returnStored bool // Handler discards (and closes) the upstream response
+	}{
+		{name: "upstream response returned"},
+		{name: "stored response returned", returnStored: true},
+		{name: "timed out", waitForDone: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstreamBody := newCloseNotifier()
+			rt := mockTransport(func(rt *transport) {
+				if tc.waitForDone {
+					rt.swrTimeout = 10 * time.Millisecond
+				}
+				rt.upstream = &internal.MockRoundTripper{
+					RoundTripFunc: func(req *http.Request) (*http.Response, error) {
+						if tc.waitForDone {
+							<-req.Context().Done()
+						}
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Header:     http.Header{},
+							Body:       upstreamBody,
+						}, nil
+					},
+				}
+				rt.vrh = &internal.MockValidationResponseHandler{
+					HandleValidationResponseFunc: func(ctx internal.RevalidationContext, req *http.Request, resp *http.Response) (*http.Response, error) {
+						if tc.returnStored {
+							_ = resp.Body.Close()
+							return ctx.Stored.Data, nil
+						}
+						return resp, nil
+					},
+				}
+			})
+			req, _ := http.NewRequest(http.MethodGet, "http://example.com", nil)
+			rt.backgroundRevalidate(req, stored, "key", nil, internal.CCRequestDirectives{})
+			select {
+			case <-upstreamBody.closed:
+			case <-time.After(5 * time.Second):
+				t.Error("expected upstream response body to be closed")
+			}
+			select {
+			case <-storedBody.closed:
+				t.Error("stored response body must not be closed")
+			default:
+			}
+		})
+	}
+}
+
 func Test_newTransport(t *testing.T) {
 	mockTransport := &internal.MockRoundTripper{}
 	l := slog.New(slog.DiscardHandler)

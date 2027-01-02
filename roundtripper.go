@@ -424,7 +424,6 @@ func (r *transport) backgroundRevalidate(
 	errc := make(chan error, 1)
 	go func() {
 		defer close(errc)
-		//nolint:bodyclose // The response is not used, so we don't need to close it.
 		resp, start, end, err := r.roundTripTimed(req)
 		if err != nil {
 			errc <- err
@@ -432,6 +431,7 @@ func (r *transport) backgroundRevalidate(
 		}
 		select {
 		case <-req.Context().Done():
+			_ = resp.Body.Close()
 			errc <- req.Context().Err()
 			return
 		default:
@@ -444,8 +444,13 @@ func (r *transport) backgroundRevalidate(
 			Stored:    stored,
 			Freshness: freshness,
 		}
-		//nolint:bodyclose // The response is not used, so we don't need to close it.
-		_, err = r.vrh.HandleValidationResponse(revalCtx, req, resp)
+		//nolint:bodyclose // Closed below, unless it is the stored response.
+		got, err := r.vrh.HandleValidationResponse(revalCtx, req, resp)
+		if got == resp {
+			// Nobody will read the upstream response. The stored response must
+			// not be closed, since it has already been returned to the caller.
+			_ = resp.Body.Close()
+		}
 		errc <- err
 	}()
 
